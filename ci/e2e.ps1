@@ -224,9 +224,9 @@ Start-Sleep 5
 Section 'download naming: yt-dlp output path with non-ASCII (generic extractor, local server)'
 $http = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', $fix -PassThru -WindowStyle Hidden
 Wait-Until { (Invoke-WebRequest "http://127.0.0.1:8765/tone.$ext" -Method Head -TimeoutSec 2).StatusCode -eq 200 } 15 'fixture server up'
-function Fetch([string[]] $extra, [string] $name) {
+function Fetch([string[]] $extra, [string] $name, [string] $folder = 'Ärtist שלום\Singles') {
   # same flags as gooseneck's library/download.go fetch()
-  $dest = "$prof\Music\gooseneck\Ärtist שלום\Singles\$name"
+  $dest = "$prof\Music\gooseneck\$folder\$name"
   $psi = [Diagnostics.ProcessStartInfo]::new("$bin\yt-dlp.exe")
   foreach ($x in @('-f', 'bestaudio[ext=m4a]/bestaudio/best', '--no-playlist', '--newline', '--progress',
       '--progress-template', 'download:GNPROG %(progress._percent_str)s', '--print', 'after_move:filepath',
@@ -245,6 +245,10 @@ $plain = Fetch @() 'Tést שלום [gnTestTone8]'
 if ($plain) { Write-Host '  yt-dlp prints UTF-8 without --encoding' }
 else { Write-Host '::warning::yt-dlp without --encoding utf-8 prints a path gooseneck cannot read back (non-ASCII mangled)' }
 Check (Fetch @('--encoding', 'utf-8') 'Tést שלום [gnTestTone9]') 'with --encoding utf-8 the printed path is the real file'
+# gooseneck caps each path part at 120 characters; can yt-dlp write past MAX_PATH (260)?
+$long = 'L' * 110
+$lp = Fetch @('--encoding', 'utf-8') "01 - $long [gnTestToneL]" "$long\$long"
+if (-not $lp) { Write-Host "::warning::yt-dlp cannot write a $(("$prof\Music\gooseneck\$long\$long\01 - $long [gnTestToneL].m4a").Length)-character path" }
 Stop-Process $http -Force
 
 # ---- quit while playing -------------------------------------------------------------

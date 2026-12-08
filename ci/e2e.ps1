@@ -16,6 +16,7 @@ $work = $env:RUNNER_TEMP
 
 $api = 'http://127.0.0.1:7777/api'
 function Get-Api($path) { Invoke-RestMethod "$api/$path" -TimeoutSec 15 }
+function Queue { @(Get-Api queue | ForEach-Object { $_ }) } # Invoke-RestMethod returns a JSON array as one object
 function Post-Api($path, $body) {
   $json = if ($null -ne $body) { $body | ConvertTo-Json -Depth 6 -Compress } else { '' }
   Invoke-RestMethod -Method Post "$api/$path" -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 20
@@ -126,18 +127,8 @@ import math, struct, sys, wave
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
 w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 8000))) for i in range(8000 * 90)))
 '@ "$fix\tone.wav"
-# m4a like real downloads, encoded by the bundled mpv; fall back to the wav.
-Write-Host "  wav: $((Get-Item "$fix\tone.wav").Length) bytes"
-$enc = Start-Process "$bin\mpv.exe" -ArgumentList '--no-config', '--no-terminal', '--ao=null', "$fix\tone.wav", "--o=$fix\tone.m4a" -PassThru -WindowStyle Hidden
-$null = $enc.Handle
-$encoded = $enc.WaitForExit(60000)
-if (-not $encoded) { $enc | Stop-Process -Force }
-Write-Host "  mpv encode: finished=$encoded exit=$($enc.ExitCode)"
-$ext = 'm4a'
-if (-not $encoded -or $enc.ExitCode -ne 0 -or -not (Test-Path "$fix\tone.m4a")) {
-  Write-Host '::warning::mpv could not encode m4a; using wav fixtures'
-  $ext = 'wav'
-}
+# wav: mpv's encode mode (--o) hangs on the runner, and mpv plays both alike.
+$ext = 'wav'
 $album = "$prof\Music\gooseneck\Test Ärtist\שלום Album"
 New-Item -ItemType Directory -Force $album | Out-Null
 $songs = @(
@@ -198,16 +189,17 @@ Wait-Until { $p = (Now).position; $p -ge 29 -and $p -lt 40 } 5 'seek back 30s'
 $v = Post-Api volume @{ v = 42; absolute = $true }
 Check ($v.volume -eq 42) 'volume -> 42 (reply)'
 Wait-Until { (Now).volume -eq 42 } 5 'volume -> 42 (state)'
-$q = @(Get-Api queue)
+$q = Queue
+Write-Host "  queue: $($q | ConvertTo-Json -Compress -Depth 4)"
 Check ($q.Count -eq 3 -and $q[0].current) 'queue has 3, first is current'
 Post-Api control/next | Out-Null
 Wait-Until { $n = Now; $n.video_id -eq 'gnTestTone2' -and $n.index -eq 1 } 10 'next -> gnTestTone2'
 Post-Api control/prev | Out-Null
 Wait-Until { (Now).video_id -eq 'gnTestTone1' } 10 'prev -> gnTestTone1'
 Post-Api play @{ songs = @($wire[2]); mode = 'append' } | Out-Null
-Wait-Until { @(Get-Api queue).Count -eq 4 } 5 'queue add (append) -> 4'
+Wait-Until { Queue.Count -eq 4 } 5 'queue add (append) -> 4'
 Post-Api queue/rm/3 | Out-Null
-Wait-Until { @(Get-Api queue).Count -eq 3 } 5 'queue remove -> 3'
+Wait-Until { Queue.Count -eq 3 } 5 'queue remove -> 3'
 Post-Api queue/jump/2 | Out-Null
 Wait-Until { (Now).video_id -eq 'gnTestTone3' } 10 'queue jump -> gnTestTone3'
 Post-Api repeat @{ mode = 'one' } | Out-Null

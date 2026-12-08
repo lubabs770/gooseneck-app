@@ -32,7 +32,7 @@ function Wait-Until([scriptblock] $cond, [int] $sec, [string] $what) {
   }
   throw "FAILED (after ${sec}s): $what"
 }
-function Section($name) { Write-Host "`n=== $name" }
+function Section($name) { Write-Host "`n=== $name  ($(Get-Date -Format HH:mm:ss))" }
 function Up { try { (Invoke-WebRequest "$api/catalogs" -TimeoutSec 3).StatusCode -eq 200 } catch { $false } }
 function Ours { Get-Process gooseneck-player, mpv, yt-dlp -ErrorAction SilentlyContinue }
 function Launch([string[]] $argv) {
@@ -127,9 +127,14 @@ w = wave.open(sys.argv[1], "wb"); w.setnchannels(1); w.setsampwidth(2); w.setfra
 w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 8000))) for i in range(8000 * 90)))
 '@ "$fix\tone.wav"
 # m4a like real downloads, encoded by the bundled mpv; fall back to the wav.
-$enc = Start-Process "$bin\mpv.exe" -ArgumentList '--no-config', "$fix\tone.wav", "--o=$fix\tone.m4a" -Wait -PassThru -WindowStyle Hidden
+Write-Host "  wav: $((Get-Item "$fix\tone.wav").Length) bytes"
+$enc = Start-Process "$bin\mpv.exe" -ArgumentList '--no-config', '--no-terminal', '--ao=null', "$fix\tone.wav", "--o=$fix\tone.m4a" -PassThru -WindowStyle Hidden
+$null = $enc.Handle
+$encoded = $enc.WaitForExit(60000)
+if (-not $encoded) { $enc | Stop-Process -Force }
+Write-Host "  mpv encode: finished=$encoded exit=$($enc.ExitCode)"
 $ext = 'm4a'
-if ($enc.ExitCode -ne 0 -or -not (Test-Path "$fix\tone.m4a")) {
+if (-not $encoded -or $enc.ExitCode -ne 0 -or -not (Test-Path "$fix\tone.m4a")) {
   Write-Host '::warning::mpv could not encode m4a; using wav fixtures'
   $ext = 'wav'
 }

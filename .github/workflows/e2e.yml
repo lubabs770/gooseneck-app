@@ -28,6 +28,7 @@ jobs:
         with: { name: Gooseneck }
 
       - name: e2e
+        timeout-minutes: 20 # leave time for the Logs step
         shell: pwsh
         run: ./ci/e2e.ps1 -Exe Gooseneck.exe -WinWatch winwatch.exe
 

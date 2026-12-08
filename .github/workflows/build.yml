@@ -101,6 +101,7 @@ jobs:
   smoke:
     needs: build
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v4
         with: { name: Gooseneck }
@@ -110,7 +111,7 @@ jobs:
         env: { GOOSENECK_HEADLESS: '1' }
         run: |
           $log = "$env:LOCALAPPDATA\Gooseneck\gooseneck.log"
-          $p = Start-Process .\Gooseneck.exe -PassThru -Wait
+          $p = Start-Process .\Gooseneck.exe -PassThru; $p.WaitForExit()
           if ($p.ExitCode -ne 0) { throw "launcher exit code $($p.ExitCode)" }
 
           $ok = $false
@@ -127,7 +128,7 @@ jobs:
           Write-Host "catalogs: $($c.Content)"
 
           # second double-click: must see the running player and exit cleanly
-          $p2 = Start-Process .\Gooseneck.exe -PassThru -Wait
+          $p2 = Start-Process .\Gooseneck.exe -PassThru; $p2.WaitForExit()
           if ($p2.ExitCode -ne 0) { throw "second launch exit code $($p2.ExitCode)" }
 
       - name: Log

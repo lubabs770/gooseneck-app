@@ -1,5 +1,7 @@
 # Gooseneck
 
+**Download and instructions: <https://lubabs770.github.io/gooseneck-app/>**
+
 Music player for Windows. It opens in your web browser.
 
 ## How to use it

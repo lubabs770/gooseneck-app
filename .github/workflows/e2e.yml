@@ -1,0 +1,41 @@
+# End-to-end test on real Windows: playback over mpv's named pipe, API
+# controls, quit, no windows, tray, upgrades, odd profile paths, offline and
+# port conflicts. Called by build.yml after the build; releases wait for it.
+name: e2e
+
+on:
+  workflow_call:
+
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GOOSENECK_HEADLESS: '1'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Window watcher
+        run: go build -o winwatch.exe ./ci/winwatch
+
+      - uses: actions/download-artifact@v4
+        with: { name: Gooseneck }
+
+      - name: e2e
+        shell: pwsh
+        run: ./ci/e2e.ps1 -Exe Gooseneck.exe -WinWatch winwatch.exe
+
+      - name: Logs
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem 'C:\Users\Test User Ünï' -Recurse -Include *.log -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_ -Tail 150 }
+          Write-Host '--- windows shown'
+          Get-Content "$env:RUNNER_TEMP\windows.tsv" -ErrorAction SilentlyContinue

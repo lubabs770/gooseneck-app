@@ -1,6 +1,6 @@
 # Gooseneck
 
-**Download and instructions: <https://lubabs770.github.io/gooseneck-app/>**
+**Download and instructions: <https://gooseneck-music.doofus.workers.dev/>**
 
 Music player for Windows. It opens in your web browser.
 

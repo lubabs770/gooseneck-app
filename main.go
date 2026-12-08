@@ -32,6 +32,7 @@ const (
 	addr     = "127.0.0.1:7777"
 	url      = "http://" + addr
 	waitFor  = 45 * time.Second // first start downloads the music catalog
+	startMax = 2 * time.Minute  // a whole launcher start: unpack + waitFor, with room
 	maxLogSz = 5 << 20
 )
 
@@ -62,15 +63,20 @@ type userError struct {
 func (e userError) Error() string { return e.err.Error() }
 
 func fail(err error) {
-	msg := "Gooseneck couldn't start. Try again, or send this file to Sam:\n\n" + logPath
-	var ue userError
-	if errors.As(err, &ue) {
-		msg = ue.msg
-	}
 	if !headless {
-		messageBox("Gooseneck", msg)
+		messageBox("Gooseneck", userMsg(err, "Gooseneck couldn't start."))
 	}
 	os.Exit(1)
+}
+
+// userMsg is the dialog text for err: its own message if the user can fix
+// it, else what failed plus the log to send.
+func userMsg(err error, what string) string {
+	var ue userError
+	if errors.As(err, &ue) {
+		return ue.msg
+	}
+	return what + " Try again, or send this file to Sam:\n\n" + logPath
 }
 
 func run(quit bool) error {
@@ -94,11 +100,11 @@ func run(quit bool) error {
 	}
 	if !first {
 		// It may still be starting (an impatient second double-click), so
-		// wait for it before reading which version it is. If it never
-		// answers, replace it.
-		up := !quit && waitAnswers(waitFor)
+		// let it finish before deciding: same version and answering means
+		// just open the browser; anything else, replace it.
+		waitStarted(startMax)
 		running, _ := os.ReadFile(runningPath)
-		if up && string(running) == version {
+		if !quit && string(running) == version && answers() {
 			log.Printf("already running, opening %s", url)
 			return open()
 		}
@@ -128,6 +134,7 @@ func run(quit bool) error {
 	}
 	stay(func() error { // "Open Gooseneck" from the tray
 		if !answers() {
+			stopMusic() // a stuck player may still hold the port
 			if err := startPlayer(dir); err != nil {
 				return err
 			}
@@ -139,7 +146,7 @@ func run(quit bool) error {
 
 func startPlayer(dir string) error {
 	if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
-		c.Close() // all our processes are stopped, so this is someone else
+		c.Close() // callers stop our processes first, so this is someone else
 		return userError{"Another program is using what Gooseneck needs (port 7777).\n\nRestart your computer, then open Gooseneck again.",
 			fmt.Errorf("%s is taken by another program", addr)}
 	}
@@ -161,11 +168,7 @@ func startPlayer(dir string) error {
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-exited:
-			err = fmt.Errorf("player exited early: %v", err)
-			if !online() { // the first start downloads the music catalog
-				return userError{"Gooseneck needs the internet. Check your connection, then open Gooseneck again.", err}
-			}
-			return err
+			return offline(fmt.Errorf("player exited early: %v", err))
 		case <-time.After(300 * time.Millisecond):
 		}
 		if answers() {
@@ -173,19 +176,24 @@ func startPlayer(dir string) error {
 			return nil
 		}
 	}
-	cmd.Process.Kill() // don't leave a half-started player behind with no tray
-	return fmt.Errorf("player did not answer on %s within %s", addr, waitFor)
+	stopMusic() // don't leave a half-started player (or its mpv) behind with no tray
+	return offline(fmt.Errorf("player did not answer on %s within %s", addr, waitFor))
 }
 
-func online() bool {
+// offline turns err into the "needs the internet" message when the hosts the
+// player needs on first start (catalog, YouTube) can't be reached. The player
+// doesn't say why it failed, so this is a guess made after the fact.
+func offline(err error) error {
 	c := http.Client{Timeout: 5 * time.Second}
-	resp, err := c.Head("https://www.youtube.com/")
-	if err != nil {
-		log.Printf("offline? %v", err)
-		return false
+	for _, u := range []string{"https://skmusic.shalomkarr.workers.dev/", "https://www.youtube.com/"} {
+		resp, herr := c.Head(u)
+		if herr != nil {
+			log.Printf("offline? %v", herr)
+			return userError{"Gooseneck can't reach the internet. Check your connection, then open Gooseneck again.", err}
+		}
+		resp.Body.Close()
 	}
-	resp.Body.Close()
-	return true
+	return err
 }
 
 // stopMusic asks the player to stop, then ends every process running from our
@@ -221,13 +229,16 @@ func answers() bool {
 	return resp.StatusCode == http.StatusOK && strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json")
 }
 
-func waitAnswers(d time.Duration) bool {
-	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
-		if answers() {
-			return true
+// waitStarted waits until the running launcher has finished starting (it set
+// the ready event) or its player answers (launchers before v0.2.1 never set
+// the event). A launcher that fails to start exits, which also ends the wait
+// soon after, through answers() staying false until d.
+func waitStarted(d time.Duration) {
+	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
+		if started() || answers() {
+			return
 		}
 	}
-	return false
 }
 
 func open() error {

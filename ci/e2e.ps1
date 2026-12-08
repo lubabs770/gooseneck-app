@@ -215,6 +215,9 @@ Section 'mpv -> yt-dlp (stream) and player -> yt-dlp (download)'
 Post-Api play @{ songs = @(@{ video_id = 'jNQXAC9IVRw'; title = 'Me at the zoo' }) } | Out-Null
 Wait-Until { (Get-Process yt-dlp -ErrorAction SilentlyContinue).Path -like "$bin\*" } 15 'mpv ran the bundled yt-dlp for a stream'
 Start-Sleep 5
+Post-Api control/stop | Out-Null
+Get-Process yt-dlp -ErrorAction SilentlyContinue | Stop-Process -Force # the stream's, so the next check sees only the download's
+Wait-Until { -not (Get-Process yt-dlp -ErrorAction SilentlyContinue) } 10 'stream yt-dlp gone'
 Post-Api download @{ songs = @(@{ video_id = 'jNQXAC9IVRw'; title = 'Me at the zoo'; artist = 'jawed' }) } | Out-Null
 Wait-Until { Get-Process yt-dlp -ErrorAction SilentlyContinue } 15 'the player ran yt-dlp for a download'
 Start-Sleep 5
@@ -234,7 +237,8 @@ function Fetch([string[]] $extra, [string] $name, [string] $folder = 'Ärtist ש
   $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
   $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false) # Go reads raw bytes as UTF-8
   $pr = [Diagnostics.Process]::Start($psi)
-  $out = $pr.StandardOutput.ReadToEnd(); $err = $pr.StandardError.ReadToEnd(); $pr.WaitForExit()
+  $errTask = $pr.StandardError.ReadToEndAsync() # read both pipes at once, or a full one blocks yt-dlp
+  $out = $pr.StandardOutput.ReadToEnd(); $err = $errTask.Result; $pr.WaitForExit()
   $printed = ($out -split "`r?`n" | Where-Object { $_ -and $_ -notmatch '^GNPROG' } | Select-Object -Last 1)
   $real = "$dest.$ext"
   Write-Host "  exit=$($pr.ExitCode) printed=[$printed] expected=[$real] exists=$(Test-Path -LiteralPath $real)"
@@ -316,7 +320,7 @@ foreach ($old in 'v0.1.0', 'v0.2.0') {
   $oldVer = $old.TrimStart('v')
   Check (Test-Path "$base\$oldVer") "$old unpacked to $base\$oldVer"
   $p = Launch
-  Wait-Until { Up -and (Get-Content "$base\running.txt" -Raw) -eq $ver } 90 'new version running'
+  Wait-Until { (Up) -and ((Get-Content "$base\running.txt" -Raw) -eq $ver) } 90 'new version running'
   Wait-Until { $po.HasExited } 30 "$old launcher gone"
   Wait-Until { -not (Test-Path "$base\$oldVer") } 10 "$old folder removed"
   $players = @(Get-Process gooseneck-player -ErrorAction SilentlyContinue)

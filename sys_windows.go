@@ -16,6 +16,7 @@ import (
 var (
 	mutexName = windows.StringToUTF16Ptr(`Local\Gooseneck`)
 	quitName  = windows.StringToUTF16Ptr(`Local\GooseneckQuit`)
+	readyName = windows.StringToUTF16Ptr(`Local\GooseneckReady`)
 	mutex     windows.Handle
 )
 
@@ -48,12 +49,27 @@ func takeOver() error {
 	return fmt.Errorf("running launcher did not quit")
 }
 
+// started reports whether the running launcher has finished starting.
+func started() bool {
+	ev, err := windows.OpenEvent(windows.SYNCHRONIZE, false, readyName)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(ev)
+	r, _ := windows.WaitForSingleObject(ev, 0)
+	return r == windows.WAIT_OBJECT_0
+}
+
 // stay keeps the launcher alive (tray icon, or just waiting when headless)
 // until Quit is chosen or another launcher signals the quit event.
 func stay(openFn func() error) {
 	ev, err := windows.CreateEvent(nil, 0, 0, quitName)
 	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		log.Printf("quit event: %v", err)
+	}
+	// Tell waiting launchers we're up. The handle lives as long as we do.
+	if ready, err := windows.CreateEvent(nil, 1, 1, readyName); err == nil || errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		windows.SetEvent(ready)
 	}
 	quit := make(chan struct{}, 1)
 	go func() {
@@ -80,7 +96,7 @@ func stay(openFn func() error) {
 			case <-mOpen.ClickedCh:
 				if err := openFn(); err != nil {
 					log.Printf("error: %v", err)
-					messageBox("Gooseneck", "Gooseneck couldn't open. Try again, or send this file to Sam:\n\n"+logPath)
+					messageBox("Gooseneck", userMsg(err, "Gooseneck couldn't open."))
 				}
 			case <-mQuit.ClickedCh:
 				shutdown()

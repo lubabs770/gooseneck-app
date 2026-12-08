@@ -46,8 +46,15 @@ func main() {
 	case "watch":
 		watch(os.Args[2])
 	case "tray":
-		pid, _ := strconv.Atoi(os.Args[2])
+		pid, err := strconv.Atoi(os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tray: bad pid", os.Args[2])
+			os.Exit(2)
+		}
 		os.Exit(tray(uint32(pid)))
+	default:
+		fmt.Fprintln(os.Stderr, "unknown command", os.Args[1])
+		os.Exit(2)
 	}
 }
 

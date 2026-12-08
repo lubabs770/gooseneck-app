@@ -8,11 +8,10 @@ on:
     inputs:
       gooseneck_ref:
         description: gooseneck branch/tag/sha to bundle
-        default: windows-mpv-ipc
+        default: main
 
 env:
-  # Switch the default to main once lubabs770/gooseneck#windows-mpv-ipc is merged.
-  GOOSENECK_REF: ${{ inputs.gooseneck_ref || 'windows-mpv-ipc' }}
+  GOOSENECK_REF: ${{ inputs.gooseneck_ref || 'main' }}
 
 jobs:
   build:
@@ -101,21 +100,21 @@ jobs:
   smoke:
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      GOOSENECK_HEADLESS: '1'
     steps:
       - uses: actions/download-artifact@v4
         with: { name: Gooseneck }
 
       - name: Start and check
         shell: pwsh
-        env: { GOOSENECK_HEADLESS: '1' }
         run: |
-          $log = "$env:LOCALAPPDATA\Gooseneck\gooseneck.log"
-          $p = Start-Process .\Gooseneck.exe -PassThru; $p.WaitForExit()
-          if ($p.ExitCode -ne 0) { throw "launcher exit code $($p.ExitCode)" }
-
+          # the launcher stays running (in the tray, or just waiting when headless)
+          $p = Start-Process .\Gooseneck.exe -PassThru
           $ok = $false
           foreach ($i in 1..60) {
+            if ($p.HasExited) { throw "launcher exited early with $($p.ExitCode)" }
             try { $r = Invoke-WebRequest http://127.0.0.1:7777/ -UseBasicParsing; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
             Start-Sleep 1
           }
@@ -123,13 +122,61 @@ jobs:
           if ($r.Content -notmatch '<title>partiality</title>') { throw "/ is not partiality's index.html" }
 
           $c = Invoke-WebRequest http://127.0.0.1:7777/api/catalogs -UseBasicParsing
-          if ($c.StatusCode -ne 200) { throw "/api/catalogs: $($c.StatusCode)" }
           $c.Content | ConvertFrom-Json | Out-Null
           Write-Host "catalogs: $($c.Content)"
 
-          # second double-click: must see the running player and exit cleanly
-          $p2 = Start-Process .\Gooseneck.exe -PassThru; $p2.WaitForExit()
+          # second double-click: sees the running launcher, exits right away
+          $p2 = Start-Process .\Gooseneck.exe -PassThru
+          if (-not $p2.WaitForExit(15000)) { throw "second launch did not exit" }
           if ($p2.ExitCode -ne 0) { throw "second launch exit code $($p2.ExitCode)" }
+          if ($p.HasExited) { throw "first launcher exited on second launch" }
+
+      - name: Download a track
+        shell: pwsh
+        run: |
+          $vid = 'jNQXAC9IVRw'  # "Me at the zoo", 19s
+          $song = @{ songs = @(@{ video_id = $vid; title = 'Me at the zoo'; artist = 'jawed' }) } | ConvertTo-Json -Depth 4
+          $q = Invoke-RestMethod -Method Post http://127.0.0.1:7777/api/download -ContentType 'application/json' -Body $song
+          Write-Host "queued: $($q | ConvertTo-Json -Compress)"
+
+          $t = $null
+          foreach ($i in 1..90) {
+            $d = Invoke-RestMethod http://127.0.0.1:7777/api/downloads
+            $t = $d.tracks | Where-Object { $_.video_id -eq $vid }
+            if ($t) { break }
+            Start-Sleep 2
+          }
+          if (-not $t) {
+            Write-Host "--- gooseneck.log"; Get-Content "$env:LOCALAPPDATA\Gooseneck\gooseneck.log" -Tail 40
+            Write-Host "--- yt-dlp, run directly"
+            $bin = Get-ChildItem "$env:LOCALAPPDATA\Gooseneck\*\bin" | Select-Object -First 1
+            & "$bin\yt-dlp.exe" -f 'bestaudio[ext=m4a]/bestaudio/best' -o "$env:RUNNER_TEMP\probe.%(ext)s" "https://www.youtube.com/watch?v=$vid" 2>&1
+            throw "download did not finish"
+          }
+          Write-Host "downloaded: $($t | ConvertTo-Json -Compress)"
+
+          $files = Get-ChildItem "$env:USERPROFILE\Music\gooseneck" -Recurse -File |
+            Where-Object { $_.Extension -in '.m4a','.webm','.opus' -and $_.Length -gt 100KB }
+          if (-not $files) { Get-ChildItem "$env:USERPROFILE\Music\gooseneck" -Recurse; throw "no audio file over 100 KB under Music\gooseneck" }
+          $files | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
+
+          # play it so mpv is running for the quit check (no sound card here, so don't require it)
+          try { Invoke-RestMethod -Method Post http://127.0.0.1:7777/api/play -ContentType 'application/json' -Body $song | Out-Null } catch { Write-Host "play: $_" }
+          Start-Sleep 3
+          Get-Process gooseneck-player, mpv -ErrorAction SilentlyContinue | Format-Table Name, Id, Path
+
+      - name: Quit
+        shell: pwsh
+        run: |
+          $first = Get-Process Gooseneck
+          $q = Start-Process .\Gooseneck.exe -ArgumentList '--quit' -PassThru
+          if (-not $q.WaitForExit(60000)) { throw "--quit did not exit" }
+          if ($q.ExitCode -ne 0) { throw "--quit exit code $($q.ExitCode)" }
+          $first | ForEach-Object { if (-not $_.WaitForExit(10000)) { throw "launcher still running after quit" } }
+          Start-Sleep 1
+          $left = Get-Process gooseneck-player, mpv -ErrorAction SilentlyContinue
+          if ($left) { $left | Format-Table Name, Id, Path; throw "still running after quit" }
+          Write-Host "nothing left running"
 
       - name: Log
         if: always()

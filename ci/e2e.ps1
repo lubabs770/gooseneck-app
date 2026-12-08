@@ -197,9 +197,9 @@ Wait-Until { $n = Now; $n.video_id -eq 'gnTestTone2' -and $n.index -eq 1 } 10 'n
 Post-Api control/prev | Out-Null
 Wait-Until { (Now).video_id -eq 'gnTestTone1' } 10 'prev -> gnTestTone1'
 Post-Api play @{ songs = @($wire[2]); mode = 'append' } | Out-Null
-Wait-Until { Queue.Count -eq 4 } 5 'queue add (append) -> 4'
+Wait-Until { (Queue).Count -eq 4 } 5 'queue add (append) -> 4'
 Post-Api queue/rm/3 | Out-Null
-Wait-Until { Queue.Count -eq 3 } 5 'queue remove -> 3'
+Wait-Until { (Queue).Count -eq 3 } 5 'queue remove -> 3'
 Post-Api queue/jump/2 | Out-Null
 Wait-Until { (Now).video_id -eq 'gnTestTone3' } 10 'queue jump -> gnTestTone3'
 Post-Api repeat @{ mode = 'one' } | Out-Null

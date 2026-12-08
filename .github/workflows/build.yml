@@ -1,0 +1,155 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      gooseneck_ref:
+        description: gooseneck branch/tag/sha to bundle
+        default: windows-mpv-ipc
+
+env:
+  # Switch the default to main once lubabs770/gooseneck#windows-mpv-ipc is merged.
+  GOOSENECK_REF: ${{ inputs.gooseneck_ref || 'windows-mpv-ipc' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: lubabs770/gooseneck
+          ref: ${{ env.GOOSENECK_REF }}
+          path: _gooseneck
+
+      - uses: actions/checkout@v4
+        with:
+          repository: lubabs770/partiality
+          ref: main
+          path: _partiality
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF_NAME#v}"; num="$v"
+          else
+            v="0.0.0-${GITHUB_SHA::7}"; num="0.0.0"
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "VERSION_NUM=$num" >> "$GITHUB_ENV"
+
+      - name: Player
+        working-directory: _gooseneck/player
+        env: { GOOS: windows, GOARCH: amd64, CGO_ENABLED: '0' }
+        run: go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/_payload/bin/gooseneck-player.exe" .
+
+      - name: mpv
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir -p _mpv
+          # x86_64 non-v3 build ("mpv-x86_64-2026..."), not mpv-dev / v3
+          gh release download -R shinchiro/mpv-winbuild-cmake -p 'mpv-x86_64-2*.7z' -D _mpv
+          ls _mpv
+          7z e -o_mpv/x "_mpv/"*.7z mpv.exe
+          file _mpv/x/mpv.exe | tee /dev/stderr | grep -q '(GUI)'
+          mv _mpv/x/mpv.exe _payload/bin/
+
+      - name: yt-dlp
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release download -R yt-dlp/yt-dlp -p yt-dlp.exe -D _payload/bin
+
+      - name: Web UI
+        run: |
+          mkdir -p _payload/ui
+          rsync -a --exclude .git --exclude docs --exclude .github _partiality/ _payload/ui/
+          test -f _payload/ui/index.html
+
+      - name: Payload
+        run: |
+          (cd _payload && zip -r -9 "$GITHUB_WORKSPACE/payload.zip" .)
+          unzip -l payload.zip | tail -3
+
+      - name: Icon + version info
+        run: |
+          go install github.com/tc-hib/go-winres@latest
+          go-winres simply --arch amd64 --icon winres/icon.png --manifest gui \
+            --product-name Gooseneck --file-description Gooseneck \
+            --original-filename Gooseneck.exe \
+            --product-version "$VERSION_NUM" --file-version "$VERSION_NUM"
+
+      - name: Launcher
+        env: { GOOS: windows, GOARCH: amd64, CGO_ENABLED: '0' }
+        run: |
+          go vet ./...
+          go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=$VERSION" -o Gooseneck.exe .
+          ls -la Gooseneck.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gooseneck
+          path: Gooseneck.exe
+
+  smoke:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: Gooseneck }
+
+      - name: Start and check
+        shell: pwsh
+        env: { GOOSENECK_HEADLESS: '1' }
+        run: |
+          $log = "$env:LOCALAPPDATA\Gooseneck\gooseneck.log"
+          $p = Start-Process .\Gooseneck.exe -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "launcher exit code $($p.ExitCode)" }
+
+          $ok = $false
+          foreach ($i in 1..60) {
+            try { $r = Invoke-WebRequest http://127.0.0.1:7777/ -UseBasicParsing; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
+            Start-Sleep 1
+          }
+          if (-not $ok) { throw "no 200 from /" }
+          if ($r.Content -notmatch '<title>partiality</title>') { throw "/ is not partiality's index.html" }
+
+          $c = Invoke-WebRequest http://127.0.0.1:7777/api/catalogs -UseBasicParsing
+          if ($c.StatusCode -ne 200) { throw "/api/catalogs: $($c.StatusCode)" }
+          $c.Content | ConvertFrom-Json | Out-Null
+          Write-Host "catalogs: $($c.Content)"
+
+          # second double-click: must see the running player and exit cleanly
+          $p2 = Start-Process .\Gooseneck.exe -PassThru -Wait
+          if ($p2.ExitCode -ne 0) { throw "second launch exit code $($p2.ExitCode)" }
+
+      - name: Log
+        if: always()
+        shell: pwsh
+        run: Get-Content "$env:LOCALAPPDATA\Gooseneck\gooseneck.log" -ErrorAction SilentlyContinue
+
+  release:
+    needs: smoke
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: Gooseneck }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: Gooseneck.exe
+          body: |
+            **Download Gooseneck.exe below and double-click it.** Your music opens in your browser.
+
+            If Windows says "Windows protected your PC", click **More info**, then **Run anyway**.
+
+            To come back later, double-click Gooseneck.exe again.

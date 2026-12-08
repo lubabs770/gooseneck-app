@@ -39,4 +39,4 @@ Built entirely in `.github/workflows/build.yml`: gooseneck from source at the
 `gooseneck_ref` input (default `main`), mpv from
 shinchiro/mpv-winbuild-cmake, yt-dlp from its releases, partiality `main`, icon
 and version info via go-winres. A Windows job smoke-tests `/`,
-`/api/catalogs`, a real track download, and that quitting leaves nothing running. Tags `v*` publish a release with `Gooseneck.exe`.
+`/api/catalogs`, a real track download, and that quitting leaves nothing running. `e2e.yml` (`ci/e2e.ps1`) plays local tracks through mpv's named pipe and drives the API, and also checks for windows, the tray, upgrades, odd profile paths, offline and port clashes; see `REVIEW.md`. Tags `v*` publish a release with `Gooseneck.exe` once both pass.

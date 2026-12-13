@@ -9,7 +9,7 @@ means `ci/e2e.ps1` checks it there. That script runs in
 the release job waits for it.
 
 Status: **fixed** · **test added** · **accepted risk** · **waits on
-gooseneck#13**. The app builds gooseneck `main`, so fixes in that PR reach
+gooseneck#13–16**. The app builds gooseneck `main`, so fixes in that PR reach
 Gooseneck.exe only after Sam merges it and the app is tagged again.
 
 ## Findings, most severe first
@@ -27,6 +27,11 @@ Gooseneck.exe only after Sam merges it and the app is tagged again.
 | 9 | Low | **Video id used unsanitized in the download path** (`../` could leave the music folder). The API's Origin/Sec-Fetch-Site guard already blocks web pages, so only local processes could send one. | **waits on gooseneck#13** |
 | 11 | High | **YouTube's bot wall shown raw.** A user at home got yt-dlp's "Sign in to confirm you're not a bot … --cookies-from-browser" text in the UI for a download; failed streams were skipped silently. | **waits on gooseneck#14 + partiality#1** (plain sentences, raw text to the log; streams report `failed` in `/api/now`) · **test added** (smoke: download and stream through the API must work or show a plain sentence with yt-dlp's text in the log) |
 | 12 | Medium | **Stale yt-dlp, no JS runtime.** The exe carried the yt-dlp of its build day, and without a JavaScript runtime yt-dlp drops YouTube's `web`/`tv_samsung` clients. | **fixed** (launcher runs `yt-dlp --update` hidden in the background on start; QuickJS-NG `qjs.exe` + portable `yt-dlp.conf`) · **test added** (smoke: bundled yt-dlp reports `JS runtimes: quickjs`; update logs success) |
+| 13 | High | **Old exe downgraded a newer install.** v0.2.0/0.2.1 double-clicked after an upgrade (he still has it in Downloads) took over the running newer version and `cleanOld` deleted the newer folder. | **fixed** (the asking launcher writes `takeover.txt` with its version; the running one refuses an older or unnamed one, ends that exe, and opens the music; a launcher that finds a newer version running just opens it) · **test added** (upgrade from v0.1.0, v0.2.0, v0.2.1 with his data seeded, the old version playing, then the old exe opened again) |
+| 14 | High | **Downloads page and disk disagreed.** The page listed DB rows without looking at the disk (deleted/moved files still shown), wrongly recorded paths were never repaired, one album split over artist folders by per-track credits, and `.part` leftovers stayed forever. | **waits on gooseneck#15** (catalog artist name for the folder; Reconcile on start and on the page) · **test added** (awkward names, a lost record, a moved and a deleted file, an old `.part`: page == disk) |
+| 15 | Medium | **No way to update.** He'd need to find the site and download again. | **fixed** (checks GitHub releases on start and daily, verifies `Gooseneck.exe.sha256`, swaps by renaming the running exe; tray says "Updated to vX") · **test added** (local release server: a bad checksum is refused and nothing changes; a good one swaps, the next start runs it and removes the old exe) |
+| 16 | Medium | **Player crash left a dead page; nothing on screen for seconds at start.** | **fixed** (launcher restarts the player, at most 5 times in 10 min; a "Getting your music ready" page on 127.0.0.1:7778 shows in ~0.5 s and moves on by itself) · **test added** |
+| 17 | Medium | **A momentary YouTube refusal skipped the song.** | **waits on gooseneck#16** (one retry after 3 s, then a plain note and the next song) |
 | 10 | Low | Tray "Open Gooseneck" error dialog ignored the specific messages, and its port check could blame our own stuck player. | **fixed** (shared `userMsg`; stuck player stopped before restart) |
 
 ## Checked and fine

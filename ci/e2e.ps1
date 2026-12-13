@@ -412,7 +412,7 @@ foreach ($old in 'v0.1.0', 'v0.2.0', 'v0.2.1') {
   Check ($after.catalog -eq $before.catalog) 'catalog cache kept'
   Check (-not (Compare-Object $before.music $after.music)) "his $($before.music.Count) music files are all still there"
   $dl = Get-Api downloads
-  Check (@($dl.tracks | Where-Object { $_.video_id -like 'gnTestTone*' }).Count -eq 3) 'the Downloads page still lists his downloads'
+  Check (@($dl.tracks | Where-Object { $_.video_id -in 'gnTestTone1', 'gnTestTone2', 'gnTestTone3' }).Count -eq 3) 'the Downloads page still lists his downloads'
 
   # he double-clicks the old exe still sitting in Downloads
   $again = Start-Process "$od\Gooseneck.exe" -PassThru

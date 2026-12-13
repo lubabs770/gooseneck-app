@@ -28,10 +28,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: Gooseneck }
 
+      - uses: actions/download-artifact@v4
+        with: { name: Gooseneck-next, path: next }
+
+      - name: Unit tests
+        shell: bash
+        run: touch payload.zip && go test ./...
+
       - name: e2e
         timeout-minutes: 20 # leave time for the Logs step
         shell: pwsh
-        run: ./ci/e2e.ps1 -Exe Gooseneck.exe -WinWatch winwatch.exe
+        run: ./ci/e2e.ps1 -Exe Gooseneck.exe -WinWatch winwatch.exe -Next next/Gooseneck.exe
 
       - name: Logs
         if: always()

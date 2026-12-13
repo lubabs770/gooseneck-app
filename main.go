@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bytes"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,11 +29,15 @@ var payload []byte
 //go:embed winres/icon.png
 var iconPNG []byte
 
+//go:embed starting.html
+var startingHTML []byte
+
 var version = "dev" // set by -ldflags "-X main.version=..."
 
 const (
 	addr     = "127.0.0.1:7777"
 	url      = "http://" + addr
+	pageAddr = "127.0.0.1:7778" // the launcher's own "starting…" page
 	waitFor  = 45 * time.Second // first start downloads the music catalog
 	startMax = 2 * time.Minute  // a whole launcher start: unpack + waitFor, with room
 	maxLogSz = 5 << 20
@@ -45,6 +52,10 @@ var (
 	logPath = filepath.Join(base, "gooseneck.log")
 	logf    *os.File
 )
+
+// --tray (Start with Windows) starts the music player without opening the
+// browser.
+var trayOnly = len(os.Args) > 1 && os.Args[1] == "--tray"
 
 func main() {
 	quit := len(os.Args) > 1 && os.Args[1] == "--quit"
@@ -63,6 +74,7 @@ type userError struct {
 func (e userError) Error() string { return e.err.Error() }
 
 func fail(err error) {
+	setStatus("failed", userMsg(err, "Gooseneck couldn't start."))
 	if !headless {
 		messageBox("Gooseneck", userMsg(err, "Gooseneck couldn't start."))
 	}
@@ -105,6 +117,9 @@ func run(quit bool) error {
 		waitStarted(startMax)
 		running, _ := os.ReadFile(runningPath)
 		if !quit && string(running) == version && answers() {
+			if trayOnly {
+				return nil
+			}
 			log.Printf("already running, opening %s", url)
 			return open()
 		}
@@ -119,6 +134,13 @@ func run(quit bool) error {
 	if quit {
 		return nil
 	}
+	updated := cleanUpdate()
+	// Show something right away: the launcher's page says "starting" and
+	// moves on to the player once it answers.
+	page := servePage()
+	if page && !headless && !trayOnly {
+		openBrowser("http://" + pageAddr + "/")
+	}
 	cleanOld()
 	os.WriteFile(runningPath, []byte(version), 0o644)
 
@@ -127,18 +149,28 @@ func run(quit bool) error {
 		return fmt.Errorf("unpack: %w", err)
 	}
 	updateYtDlp(filepath.Join(dir, "bin"))
+	go ensureShortcuts()
 	if err := startPlayer(dir); err != nil {
 		return err
 	}
-	if err := open(); err != nil {
-		return err
+	setStatus("ready", "")
+	if !page && !trayOnly {
+		if err := open(); err != nil {
+			return err
+		}
 	}
-	stay(func() error { // "Open Gooseneck" from the tray
+	note := ""
+	if updated {
+		note = "Updated to " + version
+		log.Printf("first start after updating to %s", version)
+	}
+	stay(note, func() error { // "Open Gooseneck" from the tray
 		if !answers() {
 			stopMusic() // a stuck player may still hold the port
 			if err := startPlayer(dir); err != nil {
 				return err
 			}
+			setStatus("ready", "")
 		}
 		return open()
 	})
@@ -174,6 +206,7 @@ func startPlayer(dir string) error {
 		}
 		if answers() {
 			log.Printf("player up (pid %d)", cmd.Process.Pid)
+			go watch(dir, playerGen.Add(1), exited)
 			return nil
 		}
 	}
@@ -198,6 +231,79 @@ func updateYtDlp(bin string) {
 	}()
 }
 
+// playerGen changes on every start and every deliberate stop, so a watcher
+// knows whether the player it started died on its own.
+var playerGen atomic.Int64
+
+var crashes []time.Time // restarts, for giving up on a player that keeps dying
+
+// watch restarts the player if it dies on its own. The web page reconnects by
+// itself (EventSource retries).
+func watch(dir string, gen int64, exited <-chan error) {
+	err := <-exited
+	if playerGen.Load() != gen {
+		return // stopped on purpose
+	}
+	now := time.Now()
+	crashes = append(crashes, now)
+	for len(crashes) > 0 && now.Sub(crashes[0]) > 10*time.Minute {
+		crashes = crashes[1:]
+	}
+	log.Printf("player stopped by itself (%v); restart %d", err, len(crashes))
+	if len(crashes) > 5 {
+		setStatus("failed", userMsg(err, "The music stopped and couldn't restart."))
+		return
+	}
+	setStatus("starting", "")
+	time.Sleep(time.Second)
+	if playerGen.Load() != gen {
+		return
+	}
+	if err := startPlayer(dir); err != nil {
+		log.Printf("restart: %v", err)
+		setStatus("failed", userMsg(err, "The music stopped and couldn't restart."))
+		return
+	}
+	setStatus("ready", "")
+}
+
+// status is what the launcher's page shows.
+var status = struct {
+	sync.Mutex
+	State string `json:"state"` // starting | ready | failed
+	Msg   string `json:"msg"`
+}{State: "starting"}
+
+func setStatus(state, msg string) {
+	status.Lock()
+	status.State, status.Msg = state, msg
+	status.Unlock()
+}
+
+// servePage serves the "starting…" page on pageAddr for the launcher's life.
+// false if the port is taken.
+func servePage() bool {
+	ln, err := net.Listen("tcp", pageAddr)
+	if err != nil {
+		log.Printf("page: %v", err)
+		return false
+	}
+	m := http.NewServeMux()
+	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(startingHTML)
+	})
+	m.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		status.Lock()
+		defer status.Unlock()
+		json.NewEncoder(w).Encode(&status)
+	})
+	go http.Serve(ln, m)
+	return true
+}
+
 // offline turns err into the "needs the internet" message when the hosts the
 // player needs on first start (catalog, YouTube) can't be reached. The player
 // doesn't say why it failed, so this is a guess made after the fact.
@@ -217,6 +323,7 @@ func offline(err error) error {
 // stopMusic asks the player to stop, then ends every process running from our
 // folder (player, mpv, yt-dlp, any version).
 func stopMusic() {
+	playerGen.Add(1) // its watcher must not restart it
 	c := http.Client{Timeout: 2 * time.Second}
 	if resp, err := c.Post(url+"/api/control/stop", "application/json", nil); err == nil {
 		resp.Body.Close()

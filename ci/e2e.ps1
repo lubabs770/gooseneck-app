@@ -4,12 +4,14 @@
 # with local tone files that gooseneck knows as downloads.
 param(
   [Parameter(Mandatory)] [string] $Exe,
-  [Parameter(Mandatory)] [string] $WinWatch
+  [Parameter(Mandatory)] [string] $WinWatch,
+  [Parameter(Mandatory)] [string] $Next # the same build stamped 99.0.0, served as an update
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Exe = (Resolve-Path $Exe).Path
 $WinWatch = (Resolve-Path $WinWatch).Path
+$Next = (Resolve-Path $Next).Path
 $work = $env:RUNNER_TEMP
 
 # ---- helpers -----------------------------------------------------------------
@@ -260,6 +262,53 @@ Wait-Until { $n = Now; -not $n.idle -and -not $n.paused -and $n.video_id -eq 'gn
 Check (Get-Process mpv -ErrorAction SilentlyContinue) 'mpv is running'
 Quit-All
 
+# ---- the launcher's own page, crash recovery, media keys, shortcuts -------------------
+
+Section 'starting page shows within a second or two'
+$t0 = Get-Date
+$p = Launch
+Wait-Until { (Invoke-WebRequest http://127.0.0.1:7778/status -TimeoutSec 1).StatusCode -eq 200 } 10 'launcher page answers'
+$pageMs = [int]((Get-Date) - $t0).TotalMilliseconds
+Write-Host "  starting page answered after $pageMs ms"
+Check ($pageMs -lt 3000) "starting page within 3 s of double-click ($pageMs ms)"
+Check ((Invoke-WebRequest http://127.0.0.1:7778/ -TimeoutSec 5).Content -match 'Getting your music ready') 'it says the music is getting ready'
+$t1 = Get-Date
+Wait-Until { Up } 60 'player up'
+Write-Host "  player answered after $([int]((Get-Date) - $t0).TotalMilliseconds) ms (warm start)"
+Wait-Until { (Invoke-RestMethod http://127.0.0.1:7778/status -TimeoutSec 5).state -eq 'ready' } 10 'page status flips to ready'
+
+Section 'player crash: the launcher restarts it'
+Stop-Process -Name gooseneck-player -Force
+Wait-Until { (Log-Has 'stopped by itself') -and (Up) } 60 'player restarted after it was killed'
+Check (@(Get-Process gooseneck-player -ErrorAction SilentlyContinue).Count -eq 1) 'exactly one player'
+Wait-Until { (Invoke-RestMethod http://127.0.0.1:7778/status -TimeoutSec 5).state -eq 'ready' } 10 'page status ready again'
+
+Section 'keyboard media keys'
+Add-Type -Namespace Win -Name Kbd -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);'
+function Key([byte] $vk) { [Win.Kbd]::keybd_event($vk, 0, 1, [UIntPtr]::Zero); [Win.Kbd]::keybd_event($vk, 0, 3, [UIntPtr]::Zero) } # extended key down, up
+Post-Api play @{ songs = @($wire) } | Out-Null
+Wait-Until { $n = Now; -not $n.idle -and -not $n.paused -and $n.video_id -eq 'gnTestTone1' } 15 'playing'
+if (Log-Has 'media key') { Get-Content "$base\gooseneck.log" | Select-String 'media key' | Out-Host }
+try {
+  Key 0xB3; Wait-Until { (Now).paused } 5 'play/pause key pauses'
+  Key 0xB3; Wait-Until { -not (Now).paused } 5 'play/pause key plays again'
+  Key 0xB0; Wait-Until { (Now).video_id -eq 'gnTestTone2' } 10 'next-track key'
+  Key 0xB1; Wait-Until { (Now).video_id -eq 'gnTestTone1' } 10 'previous-track key'
+} catch {
+  if ($windowsObservable) { throw }
+  Write-Host "::warning::media keys not verifiable without a desktop: $_"
+}
+
+Section 'Desktop and Start menu shortcuts'
+$wsh = New-Object -ComObject WScript.Shell
+foreach ($f in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
+  $l = Join-Path $f 'Gooseneck.lnk'
+  Wait-Until { Test-Path $l } 20 "shortcut $l"
+  $t = $wsh.CreateShortcut($l).TargetPath
+  Check ($t -eq $exe) "it opens $exe (got $t)"
+}
+Quit-All
+
 # ---- windows -------------------------------------------------------------------------
 
 Section 'no visible windows from Gooseneck, the player, mpv, yt-dlp or a console'
@@ -308,7 +357,7 @@ Check (-not (Ours)) 'nothing of ours left running'
 
 # ---- upgrade from the released versions ------------------------------------------------
 
-foreach ($old in 'v0.1.0', 'v0.2.0') {
+foreach ($old in 'v0.1.0', 'v0.2.0', 'v0.2.1') {
   Section "upgrade from $old"
   $od = "$work\old-$old"
   gh release download $old -R lubabs770/gooseneck-app -p Gooseneck.exe -D $od --clobber
@@ -324,6 +373,42 @@ foreach ($old in 'v0.1.0', 'v0.2.0') {
   Check ($players.Count -eq 1 -and $players[0].Path -like "$bin\*") 'one player, the new one'
   Quit-All
 }
+
+# ---- self-update ----------------------------------------------------------------------
+
+Section 'self-update: checksum checked, swapped in, taken over on the next start'
+$srv = "$work\upd"
+New-Item -ItemType Directory -Force $srv | Out-Null
+Copy-Item $Next "$srv\Gooseneck.exe"
+$nextHash = (Get-FileHash "$srv\Gooseneck.exe" -Algorithm SHA256).Hash.ToLower()
+$oldHash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+Set-Content "$srv\Gooseneck.exe.sha256" "$('0' * 64)  Gooseneck.exe" -NoNewline # wrong on purpose, first
+@{ tag_name = 'v99.0.0'; assets = @(
+    @{ name = 'Gooseneck.exe'; browser_download_url = 'http://127.0.0.1:8765/Gooseneck.exe' },
+    @{ name = 'Gooseneck.exe.sha256'; browser_download_url = 'http://127.0.0.1:8765/Gooseneck.exe.sha256' }) } |
+  ConvertTo-Json -Depth 4 | Set-Content "$srv\latest.json"
+$web = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', $srv -PassThru -WindowStyle Hidden
+Wait-Until { (Invoke-WebRequest http://127.0.0.1:8765/latest.json -TimeoutSec 2).StatusCode -eq 200 } 15 'release server up'
+$env:GOOSENECK_UPDATE_URL = 'http://127.0.0.1:8765/latest.json'
+$p = Launch
+Wait-Until { Up } 60 'player up'
+Wait-Until { Log-Has 'checksum mismatch' } 120 'an update with the wrong checksum is refused'
+Check ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -eq $oldHash) 'the exe is unchanged'
+Check (-not (Test-Path "$exe.new")) 'no partial download left'
+Quit-All
+Set-Content "$srv\Gooseneck.exe.sha256" "$nextHash  Gooseneck.exe"
+$p = Launch
+Wait-Until { (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -eq $nextHash } 120 'the new exe is swapped in while the old one runs'
+Check (Test-Path "$exe.old") 'the running exe was moved aside'
+Check (Log-Has 'v99.0.0 is ready') 'log: update ready'
+$env:GOOSENECK_UPDATE_URL = $null
+$p2 = Launch # his next double-click
+Wait-Until { (Up) -and ((Get-Content "$base\running.txt" -Raw) -eq '99.0.0') } 120 'version 99.0.0 running'
+Wait-Until { $p.HasExited } 30 'old launcher gone'
+Wait-Until { -not (Test-Path "$exe.old") } 30 'the old exe is deleted'
+Check (Log-Has 'first start after updating to 99.0.0') 'log: first start after the update'
+Quit-All
+Stop-Process $web -Force
 
 # ---- tray icon (normal, non-headless start) ---------------------------------------------
 

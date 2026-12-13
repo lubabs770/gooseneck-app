@@ -104,11 +104,19 @@ jobs:
           go vet ./...
           go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=$VERSION" -o Gooseneck.exe .
           ls -la Gooseneck.exe
+          # the same build stamped 99.0.0: e2e serves it as an update
+          mkdir -p next
+          go build -trimpath -ldflags "-H windowsgui -s -w -X main.version=99.0.0" -o next/Gooseneck.exe .
 
       - uses: actions/upload-artifact@v4
         with:
           name: Gooseneck
           path: Gooseneck.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gooseneck-next
+          path: next/Gooseneck.exe
 
   smoke:
     needs: build
@@ -247,9 +255,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: Gooseneck }
+      # the launcher checks downloaded updates against this
+      - run: sha256sum Gooseneck.exe > Gooseneck.exe.sha256
       - uses: softprops/action-gh-release@v2
         with:
-          files: Gooseneck.exe
+          files: |
+            Gooseneck.exe
+            Gooseneck.exe.sha256
           body: |
             **Download Gooseneck.exe below and double-click it.** Your music opens in your browser.
 

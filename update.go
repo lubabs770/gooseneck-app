@@ -105,16 +105,27 @@ func updateOnce(url string) (string, error) {
 	}
 	old := self + ".old"
 	os.Remove(old) // left by the previous update if its launcher has exited
-	if err := os.Rename(self, old); err != nil {
+	// antivirus (or anything reading the file) can hold it for a moment
+	if err := renameRetry(self, old); err != nil {
 		os.Remove(tmp)
 		return "", fmt.Errorf("move the running exe aside: %w", err)
 	}
-	if err := os.Rename(tmp, self); err != nil {
+	if err := renameRetry(tmp, self); err != nil {
 		os.Rename(old, self) // put it back
 		os.Remove(tmp)
 		return "", err
 	}
 	return rel.Tag, nil
+}
+
+func renameRetry(from, to string) (err error) {
+	for i := 0; i < 20; i++ {
+		if err = os.Rename(from, to); err == nil {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return err
 }
 
 func getJSON(c *http.Client, url string, v any) error {

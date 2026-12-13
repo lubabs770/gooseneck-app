@@ -452,9 +452,10 @@ Check (-not (Test-Path "$exe.new")) 'no partial download left'
 Quit-All
 Set-Content "$srv\Gooseneck.exe.sha256" "$nextHash  Gooseneck.exe"
 $p = Launch
-Wait-Until { (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -eq $nextHash } 120 'the new exe is swapped in while the old one runs'
+# (hashing the exe while it waits would hold it open and block the swap)
+Wait-Until { Log-Has 'v99.0.0 is ready' } 120 'log: update ready'
+Check ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -eq $nextHash) 'the new exe is swapped in while the old one runs'
 Check (Test-Path "$exe.old") 'the running exe was moved aside'
-Check (Log-Has 'v99.0.0 is ready') 'log: update ready'
 $env:GOOSENECK_UPDATE_URL = $null
 $p2 = Launch # his next double-click
 Wait-Until { (Up) -and ((Get-Content "$base\running.txt" -Raw) -eq '99.0.0') } 120 'version 99.0.0 running'

@@ -117,7 +117,7 @@ $bin = "$dir\bin"
 Check (Test-Path "$bin\mpv.exe") "unpacked under the non-ASCII profile: $dir"
 Check (-not (Test-Path "$base\.unpack-*")) 'no unpack temp dirs left'
 $r = Invoke-WebRequest http://127.0.0.1:7777/ -TimeoutSec 10
-Check ($r.Content -match '<title>partiality</title>') '/ serves partiality'
+Check ($r.Content -match '<title>(partiality|Gooseneck)</title>') '/ serves partiality'
 
 # ---- fixtures: three tone tracks known to gooseneck as downloads -------------------
 

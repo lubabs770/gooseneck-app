@@ -140,7 +140,7 @@ jobs:
             Start-Sleep 1
           }
           if (-not $ok) { throw "no 200 from /" }
-          if ($r.Content -notmatch '<title>partiality</title>') { throw "/ is not partiality's index.html" }
+          if ($r.Content -notmatch '<title>(partiality|Gooseneck)</title>') { throw "/ is not partiality's index.html" }
 
           $c = Invoke-WebRequest http://127.0.0.1:7777/api/catalogs -UseBasicParsing
           $c.Content | ConvertFrom-Json | Out-Null

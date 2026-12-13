@@ -461,7 +461,7 @@ $p2 = Launch # his next double-click
 Wait-Until { (Up) -and ((Get-Content "$base\running.txt" -Raw) -eq '99.0.0') } 120 'version 99.0.0 running'
 Wait-Until { $p.HasExited } 30 'old launcher gone'
 Wait-Until { -not (Test-Path "$exe.old") } 30 'the old exe is deleted'
-Check (Log-Has 'first start after updating to 99.0.0') 'log: first start after the update'
+Wait-Until { Log-Has 'first start after updating to 99.0.0' } 30 'log: first start after the update'
 Quit-All
 Stop-Process $web -Force
 

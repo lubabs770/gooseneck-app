@@ -378,7 +378,7 @@ print(json.dumps(out))
 Add-Content "$cfgDir\config.toml" 'volume = 63' -Encoding utf8NoBOM # a setting of his
 
 foreach ($old in 'v0.1.0', 'v0.2.0', 'v0.2.1') {
-  Section "upgrade from $old: his data kept, old exe hands off afterwards"
+  Section "upgrade from ${old}: his data kept, old exe hands off afterwards"
   $od = "$work\old-$old"
   gh release download $old -R lubabs770/gooseneck-app -p Gooseneck.exe -D $od --clobber
   $po = Start-Process "$od\Gooseneck.exe" -PassThru

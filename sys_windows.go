@@ -81,9 +81,20 @@ func stay(note string, openFn func() error) {
 	}
 	quit := make(chan struct{}, 1)
 	go func() {
-		windows.WaitForSingleObject(ev, windows.INFINITE)
-		log.Printf("quit requested by another launcher")
-		quit <- struct{}{}
+		for {
+			windows.WaitForSingleObject(ev, windows.INFINITE)
+			if allowTakeover() {
+				log.Printf("quit requested by another launcher")
+				quit <- struct{}{}
+				return
+			}
+			// An older exe the user double-clicked: end it before it shows
+			// an error, and show him the music that's already running.
+			killOtherLaunchers()
+			if !headless {
+				open()
+			}
+		}
 	}()
 	shutdown := func() {
 		stopMusic()
@@ -319,7 +330,7 @@ func ensureShortcuts() {
 		setAutostart(true) // follow the exe too
 	}
 	for _, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_Desktop, windows.FOLDERID_Programs} {
-		dir, err := windows.KnownFolderPath(id, 0)
+		dir, err := windows.KnownFolderPath(id, windows.KF_FLAG_CREATE)
 		if err != nil {
 			log.Printf("shortcut folder: %v", err)
 			continue
@@ -351,20 +362,47 @@ func makeShortcut(lnk, target string) error {
 	return nil
 }
 
+// killOtherLaunchers ends every other Gooseneck*.exe launcher (not the
+// player, which lives under base).
+func killOtherLaunchers() {
+	self := uint32(os.Getpid())
+	inBase := strings.ToLower(base) + `\`
+	eachProcess(func(pid uint32, path string, h windows.Handle) {
+		name := strings.ToLower(filepath.Base(path))
+		if pid != self && strings.HasPrefix(name, "gooseneck") && strings.HasSuffix(name, ".exe") &&
+			!strings.HasPrefix(strings.ToLower(path), inBase) {
+			log.Printf("stopping older launcher %s (pid %d)", path, pid)
+			windows.TerminateProcess(h, 0)
+			windows.WaitForSingleObject(h, 5_000)
+		}
+	})
+}
+
 // killUnder ends every process whose executable lives under dir.
 func killUnder(dir string) {
 	prefix := strings.ToLower(dir) + `\`
+	self := uint32(os.Getpid())
+	eachProcess(func(pid uint32, path string, h windows.Handle) {
+		if pid != self && strings.HasPrefix(strings.ToLower(path), prefix) {
+			log.Printf("stopping %s (pid %d)", path, pid)
+			windows.TerminateProcess(h, 0)
+			windows.WaitForSingleObject(h, 5_000)
+		}
+	})
+}
+
+// eachProcess calls fn with every process it may query and end.
+func eachProcess(fn func(pid uint32, path string, h windows.Handle)) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		log.Printf("process list: %v", err)
 		return
 	}
 	defer windows.CloseHandle(snap)
-	self := uint32(os.Getpid())
 	var pe windows.ProcessEntry32
 	pe.Size = uint32(unsafe.Sizeof(pe))
 	for err = windows.Process32First(snap, &pe); err == nil; err = windows.Process32Next(snap, &pe) {
-		if pe.ProcessID == self || pe.ProcessID == 0 {
+		if pe.ProcessID == 0 {
 			continue
 		}
 		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pe.ProcessID)
@@ -374,12 +412,7 @@ func killUnder(dir string) {
 		buf := make([]uint16, windows.MAX_LONG_PATH)
 		n := uint32(len(buf))
 		if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) == nil {
-			path := windows.UTF16ToString(buf[:n])
-			if strings.HasPrefix(strings.ToLower(path), prefix) {
-				log.Printf("stopping %s (pid %d)", path, pe.ProcessID)
-				windows.TerminateProcess(h, 0)
-				windows.WaitForSingleObject(h, 5_000)
-			}
+			fn(pe.ProcessID, windows.UTF16ToString(buf[:n]), h)
 		}
 		windows.CloseHandle(h)
 	}

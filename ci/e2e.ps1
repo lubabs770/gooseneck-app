@@ -301,7 +301,7 @@ try {
 
 Section 'Desktop and Start menu shortcuts'
 $wsh = New-Object -ComObject WScript.Shell
-foreach ($f in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
+foreach ($f in [Environment]::GetFolderPath('Desktop', 'Create'), [Environment]::GetFolderPath('Programs', 'Create')) {
   $l = Join-Path $f 'Gooseneck.lnk'
   Wait-Until { Test-Path $l } 20 "shortcut $l"
   $t = $wsh.CreateShortcut($l).TargetPath
@@ -357,20 +357,74 @@ Check (-not (Ours)) 'nothing of ours left running'
 
 # ---- upgrade from the released versions ------------------------------------------------
 
+# His data: downloads, play history, listens, track metadata, settings and the
+# catalog cache. Row counts of the tables that hold it, plus the files.
+function His-Data {
+  $t = python -c @'
+import sqlite3, sys, json, os
+out = {}
+for f, tables in (("cache.db", ("plays", "downloads", "track_meta")), ("scrobbles.db", ("listens",))):
+    p = os.path.join(sys.argv[1], f)
+    if os.path.exists(p):
+        db = sqlite3.connect(p, timeout=10)
+        for t in tables:
+            try: out[f + ":" + t] = db.execute(f'select count(*) from "{t}"').fetchone()[0]
+            except sqlite3.Error: pass
+print(json.dumps(out))
+'@ $cfgDir | ConvertFrom-Json
+  @{ tables = $t; config = (Get-Content "$cfgDir\config.toml" -Raw); catalog = (Test-Path "$cfgDir\artists.json")
+     music = @(Get-ChildItem "$prof\Music\gooseneck" -Recurse -File | ForEach-Object FullName | Sort-Object) }
+}
+Add-Content "$cfgDir\config.toml" 'volume = 63' -Encoding utf8NoBOM # a setting of his
+
 foreach ($old in 'v0.1.0', 'v0.2.0', 'v0.2.1') {
-  Section "upgrade from $old"
+  Section "upgrade from $old: his data kept, old exe hands off afterwards"
   $od = "$work\old-$old"
   gh release download $old -R lubabs770/gooseneck-app -p Gooseneck.exe -D $od --clobber
   $po = Start-Process "$od\Gooseneck.exe" -PassThru
   Wait-Until { Up } 90 "$old player up"
   $oldVer = $old.TrimStart('v')
   Check (Test-Path "$base\$oldVer") "$old unpacked to $base\$oldVer"
+  # the old version mid-song when he starts the new one (old builds may not play on Windows)
+  $oldPlaying = $false
+  try {
+    Post-Api play @{ songs = @($wire) } | Out-Null
+    Wait-Until { $n = Now; -not $n.idle -and -not $n.paused } 15 "$old is playing"
+    $oldPlaying = $true
+  } catch { Write-Host "  ($old does not play here: $_)" }
+  $before = His-Data
+  Write-Host "  his data: $($before.tables | ConvertTo-Json -Compress), $($before.music.Count) music files, catalog cached: $($before.catalog)"
+  Check ($before.music.Count -ge 3 -and $before.tables.'cache.db:plays' -gt 0) 'there is data to keep (downloads, history)'
+
   $p = Launch
   Wait-Until { (Up) -and ((Get-Content "$base\running.txt" -Raw) -eq $ver) } 90 'new version running'
   Wait-Until { $po.HasExited } 30 "$old launcher gone"
   Wait-Until { -not (Test-Path "$base\$oldVer") } 10 "$old folder removed"
   $players = @(Get-Process gooseneck-player -ErrorAction SilentlyContinue)
   Check ($players.Count -eq 1 -and $players[0].Path -like "$bin\*") 'one player, the new one'
+  Check (-not (Get-Process mpv -ErrorAction SilentlyContinue | Where-Object Path -like "$base\$oldVer\*")) "no mpv left from $old$(if ($oldPlaying) { ' (it was playing)' })"
+
+  $after = His-Data
+  foreach ($k in $before.tables.PSObject.Properties.Name) {
+    Check ($after.tables.$k -ge $before.tables.$k) "$k kept ($($before.tables.$k) -> $($after.tables.$k))"
+  }
+  Check ($after.config -eq $before.config -and $after.config -match 'volume = 63') 'his settings file is untouched'
+  Check ($after.catalog -eq $before.catalog) 'catalog cache kept'
+  Check (-not (Compare-Object $before.music $after.music)) "his $($before.music.Count) music files are all still there"
+  $dl = Get-Api downloads
+  Check (@($dl.tracks | Where-Object { $_.video_id -like 'gnTestTone*' }).Count -eq 3) 'the Downloads page still lists his downloads'
+
+  # he double-clicks the old exe still sitting in Downloads
+  $again = Start-Process "$od\Gooseneck.exe" -PassThru
+  Check ($again.WaitForExit(90000)) "the old $old exe, opened again, steps aside"
+  Start-Sleep 2
+  Check (-not $p.HasExited) 'the new launcher keeps running'
+  Check ((Get-Content "$base\running.txt" -Raw) -eq $ver) 'still the new version'
+  Check (Test-Path "$bin\gooseneck-player.exe") "the new version's folder is intact"
+  Check (-not (Test-Path "$base\$oldVer")) "$old was not unpacked again"
+  Wait-Until { Up } 30 'player answering'
+  $players = @(Get-Process gooseneck-player -ErrorAction SilentlyContinue)
+  Check ($players.Count -eq 1 -and $players[0].Path -like "$bin\*") 'still one player, the new one'
   Quit-All
 }
 
@@ -432,4 +486,36 @@ $late = @(Get-Content $winlog | Select-Object -Skip $watchFrom | Where-Object { 
   ($_ -split "`t")[2] -in 'Gooseneck.exe', 'gooseneck-player.exe', 'mpv.exe', 'yt-dlp.exe' })
 Check (-not $late) 'no window from our processes in the later phases either (incl. the non-headless start)'
 Stop-Process $watcher -Force
+
+# ---- Downloads folder and page agree (gooseneck: reconcile on start / page load) ------
+
+Section 'Downloads page matches the disk: awkward names, a lost record, moved and deleted files'
+$mus = "$prof\Music\gooseneck"
+$awk = @( # as gooseneck names them: reserved names prefixed, trailing dots trimmed
+  @{ id = 'gnAwkward01'; rel = '_Con\_Nul Album\01 - _Aux [gnAwkward01].wav' },
+  @{ id = 'gnAwkward02'; rel = 'שלמה Ärtist\אלבום ‏מיוחד\02 - שיר [gnAwkward02].wav' },
+  @{ id = 'gnAwkward03'; rel = 'Benny Friedman\Singles\Lev - לב [gnAwkward03].wav' }
+)
+foreach ($a in $awk) { $f = Join-Path $mus $a.rel; New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null; Copy-Item "$fix\tone.wav" $f }
+$part = "$mus\_Con\_Nul Album\04 - Cut [gnAwkward04].wav.part"
+Copy-Item "$fix\tone.wav" $part; (Get-Item $part).LastWriteTime = (Get-Date).AddHours(-2)
+$p = Launch
+Wait-Until { Up } 60 'player up'
+function Listed { @((Get-Api downloads).tracks | ForEach-Object { "$($_.video_id)|$($_.path)" } | Sort-Object) }
+function OnDisk { @(Get-ChildItem $mus -Recurse -File | Where-Object Name -match '\[([A-Za-z0-9_-]{11})\]\.\w+$' |
+  ForEach-Object { $null = $_.Name -match '\[([A-Za-z0-9_-]{11})\]\.\w+$'; "$($Matches[1])|$($_.FullName)" } | Sort-Object) }
+Wait-Until { -not (Compare-Object (Listed) (OnDisk)) } 15 'files with no record (a lost database) are listed again'
+Check (-not (Test-Path $part)) 'an interrupted download left over for hours is cleaned up'
+$t = (Get-Api downloads).tracks | Where-Object video_id -eq 'gnAwkward02'
+Check ($t.title -eq 'שיר' -and $t.artist -eq 'שלמה Ärtist') "metadata read back from the folders ($($t.title) / $($t.artist))"
+# he tidies up: moves one file, deletes another
+New-Item -ItemType Directory -Force "$mus\Moved by him" | Out-Null
+Move-Item (Join-Path $mus $awk[2].rel) "$mus\Moved by him\Lev - לב [gnAwkward03].wav"
+Remove-Item "$prof\Music\gooseneck\Test Ärtist\שלום Album\03 - Plain [gnTestTone3].wav"
+Wait-Until { -not (Compare-Object (Listed) (OnDisk)) } 20 'the Downloads page and the disk agree after he moved and deleted files'
+$l = Listed
+Check (-not ($l -match 'gnTestTone3')) 'the deleted song is no longer listed'
+Check ((Get-Api "downloads").tracks | Where-Object { $_.video_id -eq 'gnAwkward03' -and $_.path -like '*Moved by him*' }) 'the moved song is found where he put it'
+Quit-All
+
 Write-Host "`nALL CHECKS PASSED"

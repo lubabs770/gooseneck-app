@@ -116,15 +116,25 @@ func run(quit bool) error {
 		// just open the browser; anything else, replace it.
 		waitStarted(startMax)
 		running, _ := os.ReadFile(runningPath)
-		if !quit && string(running) == version && answers() {
+		// The same version, or a newer one (an old copy of the exe double-
+		// clicked after an update): just open what's running.
+		if !quit && (string(running) == version || newer(string(running), version)) && answers() {
 			if trayOnly {
 				return nil
 			}
-			log.Printf("already running, opening %s", url)
+			log.Printf("%s already running, opening %s", running, url)
 			return open()
 		}
 		log.Printf("asking running launcher %q to quit", running)
-		if err := takeOver(); err != nil {
+		who := version
+		if quit {
+			who = "quit"
+		}
+		// say who asks, so the running launcher can refuse an older one
+		os.WriteFile(filepath.Join(base, "takeover.txt"), []byte(who), 0o644)
+		err := takeOver()
+		os.Remove(filepath.Join(base, "takeover.txt")) // an older launcher never reads it
+		if err != nil {
 			return err
 		}
 	}
@@ -212,6 +222,24 @@ func startPlayer(dir string) error {
 	}
 	stopMusic() // don't leave a half-started player (or its mpv) behind with no tray
 	return offline(fmt.Errorf("player did not answer on %s within %s", addr, waitFor))
+}
+
+// allowTakeover decides a quit request: --quit and newer launchers say so
+// in takeover.txt. Launchers before 0.2.2 write nothing; they're older than
+// us, and taking over would put the old version back.
+func allowTakeover() bool {
+	p := filepath.Join(base, "takeover.txt")
+	who, err := os.ReadFile(p)
+	os.Remove(p)
+	if err != nil {
+		log.Printf("an older Gooseneck asked to take over; keeping %s", version)
+		return false
+	}
+	ok := string(who) == "quit" || string(who) == version || newer(string(who), version)
+	if !ok {
+		log.Printf("Gooseneck %s asked to take over; keeping the newer %s", who, version)
+	}
+	return ok
 }
 
 // updateYtDlp updates the bundled yt-dlp in the background. YouTube changes

@@ -499,20 +499,20 @@ $awk = @( # as gooseneck names them: reserved names prefixed, trailing dots trim
 )
 foreach ($a in $awk) { $f = Join-Path $mus $a.rel; New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null; Copy-Item "$fix\tone.wav" $f }
 $part = "$mus\_Con\_Nul Album\04 - Cut [gnAwkward04].wav.part"
-Copy-Item "$fix\tone.wav" $part; (Get-Item $part).LastWriteTime = (Get-Date).AddHours(-2)
+Copy-Item "$fix\tone.wav" $part; (Get-Item -LiteralPath $part).LastWriteTime = (Get-Date).AddHours(-2)
 $p = Launch
 Wait-Until { Up } 60 'player up'
 function Listed { @((Get-Api downloads).tracks | ForEach-Object { "$($_.video_id)|$($_.path)" } | Sort-Object) }
 function OnDisk { @(Get-ChildItem $mus -Recurse -File | Where-Object Name -match '\[([A-Za-z0-9_-]{11})\]\.\w+$' |
   ForEach-Object { $null = $_.Name -match '\[([A-Za-z0-9_-]{11})\]\.\w+$'; "$($Matches[1])|$($_.FullName)" } | Sort-Object) }
 Wait-Until { -not (Compare-Object (Listed) (OnDisk)) } 15 'files with no record (a lost database) are listed again'
-Check (-not (Test-Path $part)) 'an interrupted download left over for hours is cleaned up'
+Check (-not (Test-Path -LiteralPath $part)) 'an interrupted download left over for hours is cleaned up'
 $t = (Get-Api downloads).tracks | Where-Object video_id -eq 'gnAwkward02'
 Check ($t.title -eq 'שיר' -and $t.artist -eq 'שלמה Ärtist') "metadata read back from the folders ($($t.title) / $($t.artist))"
 # he tidies up: moves one file, deletes another
 New-Item -ItemType Directory -Force "$mus\Moved by him" | Out-Null
-Move-Item (Join-Path $mus $awk[2].rel) "$mus\Moved by him\Lev - לב [gnAwkward03].wav"
-Remove-Item "$prof\Music\gooseneck\Test Ärtist\שלום Album\03 - Plain [gnTestTone3].wav"
+Move-Item -LiteralPath (Join-Path $mus $awk[2].rel) "$mus\Moved by him\Lev - לב [gnAwkward03].wav"
+Remove-Item -LiteralPath "$prof\Music\gooseneck\Test Ärtist\שלום Album\03 - Plain [gnTestTone3].wav"
 Wait-Until { -not (Compare-Object (Listed) (OnDisk)) } 20 'the Downloads page and the disk agree after he moved and deleted files'
 $l = Listed
 Check (-not ($l -match 'gnTestTone3')) 'the deleted song is no longer listed'

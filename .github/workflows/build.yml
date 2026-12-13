@@ -214,6 +214,7 @@ jobs:
           foreach ($i in 1..60) { if (Select-String -Path $log -Pattern 'yt-dlp update \(err=<nil>\)' -Quiet) { break }; Start-Sleep 1 }
           Select-String -Path $log -Pattern 'yt-dlp update' | Out-Host
           if (-not (Select-String -Path $log -Pattern 'yt-dlp update \(err=<nil>\)' -Quiet)) { throw "yt-dlp self-update did not succeed" }
+          exit 0  # the probe's yt-dlp exit code was judged above; don't let it fail the step
 
       - name: Quit
         shell: pwsh

@@ -25,6 +25,8 @@ Gooseneck.exe only after Sam merges it and the app is tagged again.
 | 7 | Medium | **Start timeout left an orphan.** If the player didn't answer within 45 s, the launcher showed an error and exited, leaving the player (and any mpv/yt-dlp) running hidden with no tray. | **fixed** (stops everything under its folder before giving up) |
 | 8 | Medium | **Windows device names.** An artist or album called `Con`, `Aux`, `Nul`, `COM1`… can't be a folder on Windows, so its download failed. | **waits on gooseneck#13** · **test added** there (the Windows CI leg creates every cleaned name as a real folder and file) |
 | 9 | Low | **Video id used unsanitized in the download path** (`../` could leave the music folder). The API's Origin/Sec-Fetch-Site guard already blocks web pages, so only local processes could send one. | **waits on gooseneck#13** |
+| 11 | High | **YouTube's bot wall shown raw.** A user at home got yt-dlp's "Sign in to confirm you're not a bot … --cookies-from-browser" text in the UI for a download; failed streams were skipped silently. | **waits on gooseneck#14 + partiality#1** (plain sentences, raw text to the log; streams report `failed` in `/api/now`) · **test added** (smoke: download and stream through the API must work or show a plain sentence with yt-dlp's text in the log) |
+| 12 | Medium | **Stale yt-dlp, no JS runtime.** The exe carried the yt-dlp of its build day, and without a JavaScript runtime yt-dlp drops YouTube's `web`/`tv_samsung` clients. | **fixed** (launcher runs `yt-dlp --update` hidden in the background on start; QuickJS-NG `qjs.exe` + portable `yt-dlp.conf`) · **test added** (smoke: bundled yt-dlp reports `JS runtimes: quickjs`; update logs success) |
 | 10 | Low | Tray "Open Gooseneck" error dialog ignored the specific messages, and its port check could blame our own stuck player. | **fixed** (shared `userMsg`; stuck player stopped before restart) |
 
 ## Checked and fine
@@ -80,10 +82,22 @@ Gooseneck.exe only after Sam merges it and the app is tagged again.
   storage.
 - **Log growth.** `gooseneck.log` is truncated past 5 MB on each launch. The
   player logs little while running. `daemon.log` sits in `%TEMP%`.
-- **yt-dlp without a JavaScript runtime.** YouTube extraction without deno
-  is "deprecated" but works (yt-dlp 2026.10.26 still offers m4a format 140;
-  checked from a normal connection). If YouTube makes a JS runtime
-  mandatory, the payload will need deno.
+- **YouTube's bot wall can't be beaten from GitHub's IPs.** Probed on
+  `windows-latest` (Dec 13, 42 attempts, two videos): bare yt-dlp
+  2026.12.12, +deno 2.9.9, +bgutil PO tokens (Rust 0.8.1, CLI and HTTP
+  server, real BotGuard tokens minted, `fetch_pot=always`), clients
+  default/mweb/web/web_safari/web_music/tv/tv_simply/tv_samsung/
+  tv_downgraded/android/android_vr/ios/visionos/web_embedded, a
+  music.youtube.com URL, and nightly: every one got "Sign in to confirm
+  you're not a bot". So deno (~100 MB) and the PO token server (~46 MB) are
+  not bundled: no evidence they help, and they'd nearly double the exe.
+  From a home connection the same yt-dlp + QuickJS gets format 140 in ~3 s.
+  What's left is the user's IP: if YouTube walls it, he's told in a
+  sentence to try again later.
+- **No browser cookies.** `--cookies-from-browser` can't read Chrome or Edge
+  on Windows (app-bound encryption, yt-dlp#10927, still open), and using a
+  real Google account with yt-dlp risks that account being banned (yt-dlp
+  wiki). Firefox cookies would work, but only with Sam's say-so.
 - **mpv's own stream titles.** mpv's ytdl hook reads yt-dlp's JSON through the
   same ANSI pipe, so non-ASCII stream titles inside mpv can be mangled.
   gooseneck shows its own metadata, so nothing visible changes.
@@ -91,8 +105,9 @@ Gooseneck.exe only after Sam merges it and the app is tagged again.
   `%LOCALAPPDATA%` as given. A profile reached through a short (`TESTUS~1`)
   path would not match, and leftover players would survive until reboot.
   Windows sets long paths by default.
-- **Downloads can't be proven on CI.** YouTube bot-checks GitHub's IPs.
-  The smoke job still tries and warns on the bot check. The e2e checks that
+- **Downloads can't be proven on CI.** YouTube bot-checks GitHub's IPs (see
+  above). The smoke job proves the refusal reaches the user as a sentence
+  and warns on the bot check alone. The e2e checks that
   the player starts yt-dlp, windowless. It checks file naming by running the
   bundled yt-dlp with gooseneck's flags against a local server through the
   generic extractor, because gooseneck's API only downloads YouTube ids.

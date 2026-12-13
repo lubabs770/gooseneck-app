@@ -10,9 +10,13 @@ on:
       gooseneck_ref:
         description: gooseneck branch/tag/sha to bundle
         default: main
+      partiality_ref:
+        description: partiality branch/tag/sha to bundle
+        default: main
 
 env:
   GOOSENECK_REF: ${{ inputs.gooseneck_ref || 'main' }}
+  PARTIALITY_REF: ${{ inputs.partiality_ref || 'main' }}
 
 jobs:
   build:
@@ -29,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: lubabs770/partiality
-          ref: main
+          ref: ${{ env.PARTIALITY_REF }}
           path: _partiality
 
       - uses: actions/setup-go@v5
@@ -63,9 +67,17 @@ jobs:
           file _mpv/x/mpv.exe | tee /dev/stderr | grep -q '(GUI)'
           mv _mpv/x/mpv.exe _payload/bin/
 
-      - name: yt-dlp
+      # yt-dlp needs a JavaScript runtime for YouTube's challenges (without
+      # one it drops clients and formats). QuickJS-NG is ~2 MB against deno's
+      # ~100 MB. yt-dlp.conf next to yt-dlp.exe is its portable config, so
+      # mpv's streams and gooseneck's downloads both get it.
+      - name: yt-dlp + QuickJS
         env: { GH_TOKEN: '${{ github.token }}' }
-        run: gh release download -R yt-dlp/yt-dlp -p yt-dlp.exe -D _payload/bin
+        run: |
+          gh release download -R yt-dlp/yt-dlp -p yt-dlp.exe -D _payload/bin
+          gh release download -R quickjs-ng/quickjs -p qjs-windows-x86_64.exe -O _payload/bin/qjs.exe
+          printf -- '--js-runtimes quickjs\n' > _payload/bin/yt-dlp.conf
+          ls -la _payload/bin
 
       - name: Web UI
         run: |
@@ -132,46 +144,76 @@ jobs:
           if ($p2.ExitCode -ne 0) { throw "second launch exit code $($p2.ExitCode)" }
           if ($p.HasExited) { throw "first launcher exited on second launch" }
 
-      - name: Download a track
+      # GitHub's IPs get YouTube's "confirm you're not a bot" wall no matter
+      # what (tried: deno, QuickJS, bgutil PO tokens CLI and server, 15
+      # player clients, nightly). So: a download or stream that works must
+      # really work, and one that's refused must reach the user as a plain
+      # sentence with yt-dlp's text in the log. Only the bot wall itself is
+      # a warning.
+      - name: Download and stream a track
         shell: pwsh
         run: |
           $vid = 'jNQXAC9IVRw'  # "Me at the zoo", 19s
+          $log = "$env:LOCALAPPDATA\Gooseneck\gooseneck.log"
+          $bin = (Get-ChildItem "$env:LOCALAPPDATA\Gooseneck\*\bin" | Select-Object -First 1).FullName
           $song = @{ songs = @(@{ video_id = $vid; title = 'Me at the zoo'; artist = 'jawed' }) } | ConvertTo-Json -Depth 4
-          $q = Invoke-RestMethod -Method Post http://127.0.0.1:7777/api/download -ContentType 'application/json' -Body $song
-          Write-Host "queued: $($q | ConvertTo-Json -Compress)"
+          function Plain($m) { $m -and $m -notmatch '\[|yt-dlp|ERROR|cookies|https?:' -and $m.Length -lt 120 }
 
-          $t = $null
-          foreach ($i in 1..90) {
-            $d = Invoke-RestMethod http://127.0.0.1:7777/api/downloads
-            $t = $d.tracks | Where-Object { $_.video_id -eq $vid }
-            if ($t) { break }
-            Start-Sleep 2
+          # yt-dlp as the player runs it: bin on PATH, portable config, QuickJS
+          $env:Path = "$bin;$env:Path"
+          $probe = & "$bin\yt-dlp.exe" -v -f 'bestaudio[ext=m4a]/bestaudio/best' -o "$env:RUNNER_TEMP\probe.%(ext)s" "https://www.youtube.com/watch?v=$vid" 2>&1 | Out-String
+          $probe -split "`n" | Select-String 'JS runtimes|jsc|ERROR|Destination' | Out-Host
+          if ($probe -notmatch 'JS runtimes: quickjs') { throw "bundled yt-dlp does not use QuickJS" }
+          $wall = $probe -match 'confirm you.re not a bot'
+
+          # download through the API, watching its events
+          $http = [Net.Http.HttpClient]::new(); $http.Timeout = [TimeSpan]::FromMinutes(5)
+          $sse = [IO.StreamReader]::new($http.GetStreamAsync('http://127.0.0.1:7777/api/events').Result)
+          Invoke-RestMethod -Method Post http://127.0.0.1:7777/api/download -ContentType 'application/json' -Body $song | Out-Null
+          $done = $null; $deadline = (Get-Date).AddMinutes(4); $typ = ''; $t = $null
+          while (-not $done -and (Get-Date) -lt $deadline) {
+            if (-not $t) { $t = $sse.ReadLineAsync() }
+            if (-not $t.Wait(10000)) { continue }  # one read in flight at a time
+            $l = $t.Result; $t = $null
+            if ($l -like 'event: *') { $typ = $l.Substring(7) }
+            elseif ($l -like 'data: *' -and $typ -eq 'download') { $e = $l.Substring(6) | ConvertFrom-Json; if ($e.done) { $done = $e } }
           }
-          if (-not $t) {
-            Write-Host "--- gooseneck.log"; Get-Content "$env:LOCALAPPDATA\Gooseneck\gooseneck.log" -Tail 40
-            Write-Host "--- yt-dlp, run directly"
-            $bin = Get-ChildItem "$env:LOCALAPPDATA\Gooseneck\*\bin" | Select-Object -First 1
-            $out = & "$bin\yt-dlp.exe" -f 'bestaudio[ext=m4a]/bestaudio/best' -o "$env:RUNNER_TEMP\probe.%(ext)s" "https://www.youtube.com/watch?v=$vid" 2>&1 | Out-String
-            Write-Host $out
-            # YouTube bot-checks GitHub's datacenter IPs; yt-dlp ran and reached
-            # YouTube, which is all CI can show. Any other failure is real.
-            if ($out -match 'confirm you.re not a bot') {
-              Write-Host "::warning::YouTube blocked this CI machine (bot check); download not verified here"
-              exit 0
-            }
-            throw "download did not finish"
+          $http.Dispose()
+          if (-not $done) { throw "download never finished" }
+          Write-Host "download: $($done | ConvertTo-Json -Compress -Depth 4)"
+          if ($done.error) {
+            if (-not (Plain $done.error)) { throw "download error is not plain words: $($done.error)" }
+            if (-not (Select-String -Path $log -SimpleMatch "download ${vid}: yt-dlp:" -Quiet)) { throw "yt-dlp's error is not in gooseneck.log" }
+            if (-not $wall) { throw "download failed without the bot wall: $($done.error)" }
+            Write-Host "::warning::YouTube bot-walled this runner; download shown to the user as: $($done.error)"
+          } else {
+            $f = Get-Item -LiteralPath $done.path
+            if ($f.Length -lt 100KB) { throw "downloaded file is $($f.Length) bytes" }
+            Write-Host "downloaded $($f.FullName) $($f.Length)"
+            Remove-Item -LiteralPath $f.FullName  # so play streams it rather than playing the file
           }
-          Write-Host "downloaded: $($t | ConvertTo-Json -Compress)"
 
-          $files = Get-ChildItem "$env:USERPROFILE\Music\gooseneck" -Recurse -File |
-            Where-Object { $_.Extension -in '.m4a','.webm','.opus' -and $_.Length -gt 100KB }
-          if (-not $files) { Get-ChildItem "$env:USERPROFILE\Music\gooseneck" -Recurse; throw "no audio file over 100 KB under Music\gooseneck" }
-          $files | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
+          # stream through mpv: it starts playing, or the UI is told why not
+          Invoke-RestMethod -Method Post http://127.0.0.1:7777/api/play -ContentType 'application/json' -Body $song | Out-Null
+          $now = $null
+          foreach ($i in 1..60) {
+            $now = Invoke-RestMethod http://127.0.0.1:7777/api/now
+            if ($now.failed -or $now.position -gt 0) { break }
+            Start-Sleep 1
+          }
+          Write-Host "now: $($now | ConvertTo-Json -Compress -Depth 4)"
+          if ($now.position -gt 0) { Write-Host "stream started" }
+          elseif ($now.failed) {
+            if (-not (Plain $now.failed.message)) { throw "stream error is not plain words: $($now.failed.message)" }
+            if (-not (Select-String -Path $log -SimpleMatch "stream ${vid}: yt-dlp:" -Quiet)) { throw "the stream's yt-dlp error is not in gooseneck.log" }
+            if (-not $wall) { throw "stream failed without the bot wall: $($now.failed.message)" }
+            Write-Host "::warning::YouTube bot-walled this runner; stream shown to the user as: $($now.failed.message)"
+          } else { throw "stream neither started nor reported a failure" }
 
-          # play it so mpv is running for the quit check (no sound card here, so don't require it)
-          try { Invoke-RestMethod -Method Post http://127.0.0.1:7777/api/play -ContentType 'application/json' -Body $song | Out-Null } catch { Write-Host "play: $_" }
-          Start-Sleep 3
-          Get-Process gooseneck-player, mpv -ErrorAction SilentlyContinue | Format-Table Name, Id, Path
+          # the launcher's background yt-dlp update ran
+          foreach ($i in 1..60) { if (Select-String -Path $log -Pattern 'yt-dlp update \(err=<nil>\)' -Quiet) { break }; Start-Sleep 1 }
+          Select-String -Path $log -Pattern 'yt-dlp update' | Out-Host
+          if (-not (Select-String -Path $log -Pattern 'yt-dlp update \(err=<nil>\)' -Quiet)) { throw "yt-dlp self-update did not succeed" }
 
       - name: Quit
         shell: pwsh

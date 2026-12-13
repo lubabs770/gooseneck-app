@@ -126,6 +126,7 @@ func run(quit bool) error {
 	if err := extract(dir); err != nil {
 		return fmt.Errorf("unpack: %w", err)
 	}
+	updateYtDlp(filepath.Join(dir, "bin"))
 	if err := startPlayer(dir); err != nil {
 		return err
 	}
@@ -178,6 +179,23 @@ func startPlayer(dir string) error {
 	}
 	stopMusic() // don't leave a half-started player (or its mpv) behind with no tray
 	return offline(fmt.Errorf("player did not answer on %s within %s", addr, waitFor))
+}
+
+// updateYtDlp updates the bundled yt-dlp in the background. YouTube changes
+// often and an older Gooseneck.exe carries the yt-dlp of its build day.
+// Playback goes on meanwhile with the old one. GOOSENECK_NO_YTDLP_UPDATE=1
+// (CI) skips it.
+func updateYtDlp(bin string) {
+	if os.Getenv("GOOSENECK_NO_YTDLP_UPDATE") == "1" {
+		return
+	}
+	cmd := exec.Command(filepath.Join(bin, "yt-dlp.exe"), "--update")
+	cmd.Dir = bin
+	cmd.SysProcAttr = hiddenDetached()
+	go func() {
+		out, err := cmd.CombinedOutput()
+		log.Printf("yt-dlp update (err=%v): %s", err, bytes.TrimSpace(out))
+	}()
 }
 
 // offline turns err into the "needs the internet" message when the hosts the
@@ -297,14 +315,15 @@ func extract(dir string) error {
 	}
 }
 
-// complete reports whether every payload file is in dir with the right size.
+// complete reports whether every payload file is in dir with the right size
+// (yt-dlp.exe updates itself, so any size will do for it).
 func complete(dir string, zr *zip.Reader) bool {
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
 		fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.Name)))
-		if err != nil || fi.Size() != int64(f.UncompressedSize64) {
+		if err != nil || fi.Size() != int64(f.UncompressedSize64) && f.Name != "bin/yt-dlp.exe" {
 			return false
 		}
 	}

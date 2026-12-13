@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 30
     env:
       GOOSENECK_HEADLESS: '1'
+      GOOSENECK_NO_YTDLP_UPDATE: '1' # its yt-dlp.exe process would muddle the process checks
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4

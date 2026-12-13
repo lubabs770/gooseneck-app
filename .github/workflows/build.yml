@@ -46,7 +46,11 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             v="${GITHUB_REF_NAME#v}"; num="$v"
           else
-            v="0.0.0-${GITHUB_SHA::7}"; num="0.0.0"
+            # one patch past the newest release, so this build counts as newer
+            # than every released version (the upgrade tests need that)
+            last=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/v##' | sort -V | tail -1)
+            num=$(echo "${last:-0.0.0}" | awk -F. '{print $1"."$2"."$3+1}')
+            v="$num-dev.${GITHUB_SHA::7}"
           fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
           echo "VERSION_NUM=$num" >> "$GITHUB_ENV"

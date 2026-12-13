@@ -28,7 +28,7 @@ import (
 const releaseURL = "https://api.github.com/repos/lubabs770/gooseneck-app/releases/latest"
 
 // GOOSENECK_UPDATE_URL (tests) points at another release JSON, and lets a dev
-// build update. Dev builds (0.0.0-<sha>) otherwise never update, so a CI
+// build update. Dev builds (<next>-dev.<sha>) otherwise never update, so a CI
 // artifact under test isn't swapped for the latest release.
 var updateURL = os.Getenv("GOOSENECK_UPDATE_URL")
 
